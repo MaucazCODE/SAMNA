@@ -862,4 +862,10 @@ void loop() {
     xSemaphoreGive(routeMux);
   }
   vTaskDelay(pdMS_TO_TICKS(20));
+  /*
+  //para preubas de conexión del esp32 con la app
+  Serial.print(F("Actualment el modo automatico es"));
+  Serial.println(nave_automatico ? F(" ACTIVADO") : F(" DESACTIVADO"));
+  */
+
 }
