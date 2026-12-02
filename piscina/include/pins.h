@@ -26,7 +26,7 @@
  *   35             LED blanco de placa
  *   36             Control de Vext
  *   37             ADC_Ctrl (habilita el divisor de bateria)
- *   39 - 42        JTAG
+ *   39, 40         JTAG
  *   43, 44         UART0 -> puente CP2102 -> conector USB
  *
  * CORRECCION sobre 19/20 (comprobado en placa el 2026-08-08):
@@ -47,7 +47,7 @@
  * SCK ya los declara pins_arduino.h. No se redefinen aqui.
  *
  * Pines de proposito general libres en esta placa:
- *   2, 4, 5, 6, 7, 47, 48   en uso por este proyecto
+ *   2, 4, 5, 6, 7, 41, 42, 47, 48   en uso por este proyecto
  *   19, 20                  LIBRES, de reserva
  *
  * Los 19/20 estan sin asignar a proposito. Confirmar con multimetro
@@ -109,11 +109,12 @@
 #define PIN_ESC_STBD      4   /* estribor  */
 
 /* ------------------------------------------------------------------
- *  Mangetometro-Brujula digital HMC5883L — I2C, SDA/SCL.
+ *  Magnetometro-Brujula digital HMC5883L — I2C, SDA/SCL.
+ *  Se usa GPIO41/42 como bus I2C externo; GPIO17/18 quedan para el OLED.
  * ------------------------------------------------------------------ */
 
-#define PIN_HMC5883L_SDA  SDA_OLED
-#define PIN_HMC5883L_SCL  SCL_OLED
+#define PIN_HMC5883L_SDA  41
+#define PIN_HMC5883L_SCL  42
 
 /* ------------------------------------------------------------------
  *  GPS-Neo-6M — UART1, RX/TX.

@@ -24,8 +24,7 @@
 #include "thrusters.h"
 
 #include <TinyGPSPlus.h>
-#include <Adafruit_Sensor.h>
-#include <Adafruit_HMC5883_U.h>
+#include <Wire.h>
 
 /* ------------------------------------------------------------------
  *  Estado del banco
@@ -173,12 +172,98 @@ typedef struct {
     float longitud; //y
 } Coordenadas;
 
-Coordenadas coordenadasActuales = {0.0, 0.0}; // se empieza en 0
+Coordenadas coordenadasActuales = {NAN, NAN};
 
-// Inicializamos el magneomtro con un ID unico
-Adafruit_HMC5883_Unified mag = Adafruit_HMC5883_Unified(12345);
+// Estado del magnetometro
+float or_actual = NAN; // orientacion actual en grados
 
-float or_actual = 0.0; // orientacion actual en grados
+static constexpr uint8_t HMC5883_ADDRESS = 0x1E;
+
+static bool hmcWriteRegister(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(HMC5883_ADDRESS);
+  if (Wire.write(reg) != 1 || Wire.write(value) != 1) {
+    Wire.endTransmission();
+    Serial.printf("[HMC] no se pudo encolar escritura del registro 0x%02X\n", reg);
+    return false;
+  }
+
+  const uint8_t error = Wire.endTransmission();
+  if (error != 0) {
+    Serial.printf("[HMC] error %u escribiendo registro 0x%02X\n", error, reg);
+    return false;
+  }
+  return true;
+}
+
+static bool hmcReadRegisters(uint8_t reg, uint8_t *data, uint8_t count) {
+  Wire.beginTransmission(HMC5883_ADDRESS);
+  if (Wire.write(reg) != 1) {
+    Wire.endTransmission();
+    Serial.printf("[HMC] no se pudo encolar el registro 0x%02X\n", reg);
+    return false;
+  }
+
+  const uint8_t error = Wire.endTransmission();
+  if (error != 0) {
+    Serial.printf("[HMC] error %u seleccionando registro 0x%02X\n", error, reg);
+    return false;
+  }
+
+  const uint8_t received = Wire.requestFrom(HMC5883_ADDRESS, count);
+  if (received != count) {
+    Serial.printf("[HMC] registro 0x%02X: llegaron %u de %u bytes\n",
+                  reg, received, count);
+    while (Wire.available()) {
+      Wire.read();
+    }
+    return false;
+  }
+
+  for (uint8_t i = 0; i < count; i++) {
+    data[i] = (uint8_t)Wire.read();
+  }
+  return true;
+}
+
+static bool hmcReadAxes(int16_t &x, int16_t &y) {
+  uint8_t data[6];
+
+  if (!hmcReadRegisters(0x03, data, sizeof(data))) {
+    return false;
+  }
+
+  x = (int16_t)(((uint16_t)data[0] << 8) | data[1]);
+  const int16_t z = (int16_t)(((uint16_t)data[2] << 8) | data[3]);
+  y = (int16_t)(((uint16_t)data[4] << 8) | data[5]);
+  if (x == -4096 || y == -4096 || z == -4096) {
+    Serial.printf("[HMC] medicion invalida/overflow X=%d Y=%d Z=%d\n", x, y, z);
+    return false;
+  }
+  return true;
+}
+
+static bool hmcBegin() {
+  if (!hmcWriteRegister(0x00, 0x70) ||  // 8 muestras, 15 Hz, modo normal
+      !hmcWriteRegister(0x01, 0x20) ||  // ganancia +/- 1.3 gauss
+      !hmcWriteRegister(0x02, 0x00)) {  // conversion continua
+    return false;
+  }
+
+  delay(100);
+
+  uint8_t config[3];
+  uint8_t status;
+  if (hmcReadRegisters(0x00, config, sizeof(config))) {
+    Serial.printf("[HMC] config A=%02X B=%02X modo=%02X\n",
+                  (unsigned)config[0], (unsigned)config[1], (unsigned)config[2]);
+  }
+  if (hmcReadRegisters(0x09, &status, 1)) {
+    Serial.printf("[HMC] status=%02X (ready=%u lock=%u)\n",
+                  (unsigned)status, (unsigned)(status & 0x01),
+                  (unsigned)((status >> 1) & 0x01));
+  }
+  return true;
+}
 
 
 //funcion basada en libreria TinyGPSPlus para mostrar la informacion de localizacion, llamar para debugging
@@ -231,11 +316,14 @@ void displayLocationInfo() {
   Serial.println(F("-------------------------------------"));
 }
 
-void actualizarCoordenadas(Coordenadas &coordenadas) {
-  if (gps.location.isUpdated()) {
-    coordenadas.latitud = gps.location.lat();
-    coordenadas.longitud = gps.location.lng();
+bool actualizarCoordenadas(Coordenadas &coordenadas) {
+  if (!gps.location.isUpdated() || !gps.location.isValid()) {
+    return false;
   }
+
+  coordenadas.latitud = gps.location.lat();
+  coordenadas.longitud = gps.location.lng();
+  return true;
 }
 
 
@@ -1074,32 +1162,18 @@ void loop() {
   }
 
   //antes de seguir se asegura que se tengan las coordenadas del dispositivo
-  while (gpsSerial.available() > 0)
-    if (gps.encode(gpsSerial.read())){
-      actualizarCoordenadas(coordenadasActuales);
-       }
+  while (gpsSerial.available() > 0) {
+    if (gps.encode(gpsSerial.read()) &&
+        actualizarCoordenadas(coordenadasActuales)) {
+      Serial.printf("[GPS] lat=%.6f lon=%.6f\n",
+                    coordenadasActuales.latitud,
+                    coordenadasActuales.longitud);
+    }
+  }
   if (millis() > 5000 && gps.charsProcessed() < 10) {
     Serial.println(F("No GPS detectada: revisa el cableado."));
     delay(1500);
   }
-
-  //luego de tener la orientacion
-  if(!mag.begin())
-    {
-      Serial.println("Ooops, no HMC5883 detectado revisa el cableado de este");
-      while(1);
-    }
-
-    //establecemos un cambio cuando se detecta un cambio en la orientacion del dispositivo
-  sensors_event_t event;
-  mag.getEvent(&event);
-
-  float or_actual = atan2(event.magnetic.y, event.magnetic.x);
-  // normalizamos a 0-360
-  if (or_actual < 0) {
-    or_actual = 360.0 + or_actual;
-  }
-
 
   linkPoll();
   sensorsPoll();
