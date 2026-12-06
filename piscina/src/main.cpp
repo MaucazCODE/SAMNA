@@ -165,7 +165,7 @@ static const char *navName(uint8_t nav) {
  * ------------------------------------------------------------------ */
 
 TinyGPSPlus gps;
-#define gpsSerial Serial1 // Serial1 para el GPS
+#define gpsSerial Serial2 // Serial2 para el GPS
 
 typedef struct {
     float latitud; //x
@@ -342,8 +342,8 @@ void setup() {
   }
 
   //gps
-  //Serial1.begin(9600, SERIAL_8N1, RX_PIN, TX_PIN);
-  Serial1.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
+  //Serial2.begin(9600, SERIAL_8N1, RX_PIN, TX_PIN);
+  Serial2.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
 
   Serial.println();
   Serial.println(F("=================================================="));

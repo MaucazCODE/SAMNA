@@ -120,8 +120,8 @@
  *  GPS-Neo-6M — UART1, RX/TX.
  * ------------------------------------------------------------------ */
 
-#define PIN_GPS_RX        19
-#define PIN_GPS_TX        20
+#define PIN_GPS_RX        45
+#define PIN_GPS_TX        46
 
 /* ==================================================================
  *  Regimenes PWM — dos distintos, no confundirlos
