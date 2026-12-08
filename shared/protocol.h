@@ -113,8 +113,8 @@ enum NavCmd : uint8_t {
 };
 
 /*
- * Ordenes de alimentacion. Van en el campo `feed`, que es un uint8_t del que
- * antes solo se usaban dos valores: cabe un tercero sin agrandar el paquete.
+ * Acciones de un CmdPacket. Van en el campo `feed`, que sigue siendo un
+ * uint8_t para no cambiar el tamano del paquete.
  */
 enum FeedCmd : uint8_t {
   FEED_NONE  = 0,   /* nada que hacer                                    */
@@ -133,6 +133,7 @@ enum FeedCmd : uint8_t {
    * asi que se manda repetido y la repeticion sustituye a la confirmacion.
    */
   FEED_ABORT = 2,
+  FEED_FIX_NORTH = 3, /* fijar el norte local usando el MPU6050 */
 };
 
 /*

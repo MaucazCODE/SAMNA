@@ -72,6 +72,9 @@ static bool       feedPending  = false;   /* flanco sin consumir     */
 static bool       clearPending = false;   /* /motores por poner en false */
 static bool       stopPending      = false;   /* flanco de /paro sin consumir */
 static bool       clearStopPending = false;   /* /paro por poner en false     */
+static bool       northFixPending  = false;
+static bool       clearNorthPending = false;
+static bool       northFixLatched = false;
 
 static FbCoordinate routeCoordinates[FB_ROUTE_MAX_COORDINATES];
 static size_t       routeCoordinateCount = 0;
@@ -267,6 +270,14 @@ static void applyTree(FirebaseJson *json) {
     clearStopPending = true;
   }
 
+  if (json->get(r, "fijar_norte") && r.typeNum == FirebaseJson::JSON_BOOL) {
+    if (r.boolValue && !northFixLatched) {
+      northFixPending = true;
+      northFixLatched = true;
+    } else if (!r.boolValue) {
+      northFixLatched = false;
+    }
+  }
 
   if (json->get(r, "pwm")) {
     /*
@@ -392,6 +403,17 @@ void firebasePoll() {
       clearStopPending = false;
     } else {
       setError("no se pudo borrar /paro", fbWrite.errorReason().c_str());
+    }
+    callEnd(t0);
+  }
+
+  if (clearNorthPending) {
+    const uint32_t t0 = callStart();
+    if (Firebase.setBool(fbWrite, "/fijar_norte", false)) {
+      clearNorthPending = false;
+      northFixLatched = false;
+    } else {
+      setError("no se pudo borrar /fijar_norte", fbWrite.errorReason().c_str());
     }
     callEnd(t0);
   }
@@ -589,6 +611,22 @@ bool firebaseTakeStop() {
   }
   stopPending = false;
   return true;
+}
+
+bool firebaseTakeNorthFix() {
+  if (!northFixPending) {
+    return false;
+  }
+  northFixPending = false;
+  return true;
+}
+
+void firebaseNorthFixResult(bool transmitted) {
+  if (transmitted) {
+    clearNorthPending = true;
+  } else {
+    northFixPending = true;
+  }
 }
 
 const FbStats *firebaseStats() {

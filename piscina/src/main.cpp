@@ -25,6 +25,7 @@
 
 #include <TinyGPSPlus.h>
 #include <Wire.h>
+#include <math.h>
 
 /* ------------------------------------------------------------------
  *  Estado del banco
@@ -174,95 +175,135 @@ typedef struct {
 
 Coordenadas coordenadasActuales = {NAN, NAN};
 
-// Estado del magnetometro
-float or_actual = NAN; // orientacion actual en grados
+// Yaw relativo calculado integrando el giroscopio Z del MPU6050.
+float or_actual = NAN;
 
-static constexpr uint8_t HMC5883_ADDRESS = 0x1E;
+static constexpr uint8_t MPU6050_ADDRESS = 0x68;
+static constexpr uint8_t MPU6050_GYRO_ZOUT_H = 0x47;
+static constexpr float MPU6050_GYRO_SENSITIVITY = 131.0f;
+static constexpr float MPU6050_DEADBAND_DPS = 0.5f;
 
-static bool hmcWriteRegister(uint8_t reg, uint8_t value) {
-  Wire.beginTransmission(HMC5883_ADDRESS);
+static float gyroZ_offset = 0.0f;
+static float anguloActual = 0.0f;
+static uint32_t tiempoAnterior = 0;
+static bool orientationReadFailed = false;
+
+static bool mpu6050WriteRegister(uint8_t reg, uint8_t value) {
+  Wire.beginTransmission(MPU6050_ADDRESS);
   if (Wire.write(reg) != 1 || Wire.write(value) != 1) {
     Wire.endTransmission();
-    Serial.printf("[HMC] no se pudo encolar escritura del registro 0x%02X\n", reg);
+    Serial.printf("[MPU6050] no se pudo encolar escritura del registro 0x%02X\n",
+                  reg);
     return false;
   }
 
   const uint8_t error = Wire.endTransmission();
   if (error != 0) {
-    Serial.printf("[HMC] error %u escribiendo registro 0x%02X\n", error, reg);
+    Serial.printf("[MPU6050] error %u escribiendo registro 0x%02X\n", error, reg);
     return false;
   }
   return true;
 }
 
-static bool hmcReadRegisters(uint8_t reg, uint8_t *data, uint8_t count) {
-  Wire.beginTransmission(HMC5883_ADDRESS);
-  if (Wire.write(reg) != 1) {
+static bool mpu6050ReadGyroZ(int16_t &gyroZ) {
+  Wire.beginTransmission(MPU6050_ADDRESS);
+  if (Wire.write(MPU6050_GYRO_ZOUT_H) != 1) {
     Wire.endTransmission();
-    Serial.printf("[HMC] no se pudo encolar el registro 0x%02X\n", reg);
     return false;
   }
 
-  const uint8_t error = Wire.endTransmission();
+  const uint8_t error = Wire.endTransmission(false);
   if (error != 0) {
-    Serial.printf("[HMC] error %u seleccionando registro 0x%02X\n", error, reg);
     return false;
   }
 
-  const uint8_t received = Wire.requestFrom(HMC5883_ADDRESS, count);
-  if (received != count) {
-    Serial.printf("[HMC] registro 0x%02X: llegaron %u de %u bytes\n",
-                  reg, received, count);
+  const uint8_t received = Wire.requestFrom(MPU6050_ADDRESS, (uint8_t)2, (uint8_t)true);
+  if (received != 2 || Wire.available() < 2) {
     while (Wire.available()) {
       Wire.read();
     }
     return false;
   }
 
-  for (uint8_t i = 0; i < count; i++) {
-    data[i] = (uint8_t)Wire.read();
-  }
+  const uint8_t high = (uint8_t)Wire.read();
+  const uint8_t low = (uint8_t)Wire.read();
+  gyroZ = (int16_t)(((uint16_t)high << 8) | low);
   return true;
 }
 
-static bool hmcReadAxes(int16_t &x, int16_t &y) {
-  uint8_t data[6];
-
-  if (!hmcReadRegisters(0x03, data, sizeof(data))) {
+static bool mpu6050Begin() {
+  if (!Wire.begin(PIN_MPU6050_SDA, PIN_MPU6050_SCL, 400000)) {
+    Serial.println(F("[MPU6050] no se pudo iniciar el bus I2C"));
     return false;
   }
 
-  x = (int16_t)(((uint16_t)data[0] << 8) | data[1]);
-  const int16_t z = (int16_t)(((uint16_t)data[2] << 8) | data[3]);
-  y = (int16_t)(((uint16_t)data[4] << 8) | data[5]);
-  if (x == -4096 || y == -4096 || z == -4096) {
-    Serial.printf("[HMC] medicion invalida/overflow X=%d Y=%d Z=%d\n", x, y, z);
+  if (!mpu6050WriteRegister(0x6B, 0x00) ||  // salir del modo de suspension
+      !mpu6050WriteRegister(0x1B, 0x00)) {  // giroscopio +/- 250 grados/s
     return false;
   }
+
+  Serial.printf("[MPU6050] listo en I2C 0x%02X, SDA GPIO %d, SCL GPIO %d\n",
+                MPU6050_ADDRESS, PIN_MPU6050_SDA, PIN_MPU6050_SCL);
   return true;
 }
 
-static bool hmcBegin() {
-  if (!hmcWriteRegister(0x00, 0x70) ||  // 8 muestras, 15 Hz, modo normal
-      !hmcWriteRegister(0x01, 0x20) ||  // ganancia +/- 1.3 gauss
-      !hmcWriteRegister(0x02, 0x00)) {  // conversion continua
-    return false;
+// Calibra el offset de reposo y fija la orientacion actual como norte local.
+static bool fijarNorteLocal() {
+  int32_t sumaGyZ = 0;
+  constexpr uint16_t muestras = 500;
+
+  Serial.println(F("[MPU6050] calibrando norte local; no mover el sensor"));
+  for (uint16_t i = 0; i < muestras; i++) {
+    int16_t gyroZ;
+    if (!mpu6050ReadGyroZ(gyroZ)) {
+      Serial.println(F("[MPU6050] calibracion cancelada por error de lectura"));
+      return false;
+    }
+    sumaGyZ += gyroZ;
+    delay(3);
   }
 
-  delay(100);
-
-  uint8_t config[3];
-  uint8_t status;
-  if (hmcReadRegisters(0x00, config, sizeof(config))) {
-    Serial.printf("[HMC] config A=%02X B=%02X modo=%02X\n",
-                  (unsigned)config[0], (unsigned)config[1], (unsigned)config[2]);
-  }
-  if (hmcReadRegisters(0x09, &status, 1)) {
-    Serial.printf("[HMC] status=%02X (ready=%u lock=%u)\n",
-                  (unsigned)status, (unsigned)(status & 0x01),
-                  (unsigned)((status >> 1) & 0x01));
-  }
+  gyroZ_offset = (float)sumaGyZ / muestras;
+  anguloActual = 0.0f;
+  or_actual = 0.0f;
+  tiempoAnterior = millis();
+  Serial.printf("[MPU6050] offset Gyro Z: %.2f cuentas\n", gyroZ_offset);
   return true;
+}
+
+static void actualizarOrientacion() {
+  const uint32_t tiempoActual = millis();
+  const float dt = (tiempoActual - tiempoAnterior) / 1000.0f;
+  tiempoAnterior = tiempoActual;
+
+  int16_t gyroZ;
+  if (!mpu6050ReadGyroZ(gyroZ)) {
+    or_actual = NAN;
+    if (!orientationReadFailed) {
+      Serial.println(F("[MPU6050] lectura de orientacion no disponible"));
+      orientationReadFailed = true;
+    }
+    return;
+  }
+
+  if (orientationReadFailed) {
+    Serial.println(F("[MPU6050] lectura de orientacion recuperada"));
+    orientationReadFailed = false;
+  }
+
+  float velocidadAngularZ = (gyroZ - gyroZ_offset) / MPU6050_GYRO_SENSITIVITY;
+  if (fabsf(velocidadAngularZ) < MPU6050_DEADBAND_DPS) {
+    velocidadAngularZ = 0.0f;
+  }
+
+  // El sentido horario suele ser negativo en Z; se invierte para que sea positivo.
+  anguloActual -= velocidadAngularZ * dt;
+  if (anguloActual > 180.0f) {
+    anguloActual -= 360.0f;
+  } else if (anguloActual <= -180.0f) {
+    anguloActual += 360.0f;
+  }
+  or_actual = anguloActual;
 }
 
 
@@ -344,6 +385,8 @@ void setup() {
   //gps
   //Serial2.begin(9600, SERIAL_8N1, RX_PIN, TX_PIN);
   Serial2.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
+  mpu6050Begin();
+  tiempoAnterior = millis();
 
   Serial.println();
   Serial.println(F("=================================================="));
@@ -490,6 +533,15 @@ static void handleCmd(const CmdPacket &cmd) {
       Serial.printf("[PARO] ciclo abortado. Salieron ~%.0f g de los %u pedidos.\n"
                     "       Es una ESTIMACION por tiempo, no una medida.\n",
                     got, curGrams);
+    }
+    return;
+  }
+
+  if (cmd.feed == FEED_FIX_NORTH) {
+    if (fijarNorteLocal()) {
+      Serial.println(F("[MPU6050] norte local fijado"));
+    } else {
+      Serial.println(F("[MPU6050] no se pudo fijar el norte local"));
     }
     return;
   }
@@ -1069,7 +1121,7 @@ static void sendTelemetry() {
    * clave: un cero se leeria en la app como piscina en silencio. */
   tlm.soundLevel = sensorSoundLevel();
 
-  /* GPS REAL — paso 5d. NAN si el sensor no esta o no responde. */
+  /* GPS y yaw del giroscopio. El yaw es relativo al arranque, no norte absoluto. */
   tlm.latitud = coordenadasActuales.latitud;
   tlm.longitud = coordenadasActuales.longitud;
   tlm.orientacion = or_actual;
@@ -1155,6 +1207,7 @@ static void sendTelemetry() {
 
 void loop() {
   const uint32_t loopStart = millis();
+  actualizarOrientacion();
 
   if (!radioReady) {
     radioRetry();

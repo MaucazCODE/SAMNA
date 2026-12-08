@@ -189,6 +189,18 @@ bool linkSendCmd() {
   return sendCmd(FEED_NONE, -1);
 }
 
+bool linkSendNorthFix() {
+  const uint16_t seq = txSeq++;
+  bool any = false;
+  /* Repite la accion con el mismo seq para que Piscina la ejecute una vez. */
+  for (uint8_t i = 0; i < 3; i++) {
+    if (sendCmd(FEED_FIX_NORTH, (int32_t)seq)) {
+      any = true;
+    }
+  }
+  return any;
+}
+
 /* ==================================================================
  *  Alimentacion
  * ================================================================== */

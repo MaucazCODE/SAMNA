@@ -60,6 +60,10 @@ static AckResult  lastFeedResult = ACK_OK;
 static bool       feedSeqValid = false;
 static uint32_t   lastFeedMs   = 0;     /* cuando se atendio; acota el dedupe */
 
+static uint16_t   lastNorthFixSeq = 0;
+static bool       northFixSeqValid = false;
+static uint32_t   lastNorthFixMs = 0;
+
 static void setError(const char *what, int16_t code) {
   snprintf(lastError, sizeof(lastError), "%s (RadioLib %d)", what, (int)code);
 }
@@ -267,6 +271,18 @@ void linkPoll() {
        * casualmente reusa el numero, asi que se olvida lo anterior y se
        * deja pasar. */
       feedSeqValid = false;
+    }
+  }
+
+  /* Las copias de una solicitud de calibracion comparten seq: ejecutarla una vez. */
+  if (cmd.feed == FEED_FIX_NORTH) {
+    if (northFixSeqValid && cmd.hdr.seq == lastNorthFixSeq &&
+        (millis() - lastNorthFixMs) < FEED_DEDUP_WINDOW_MS) {
+      return;
+    } else {
+      lastNorthFixSeq = cmd.hdr.seq;
+      lastNorthFixMs = millis();
+      northFixSeqValid = true;
     }
   }
 

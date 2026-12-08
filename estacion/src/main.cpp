@@ -57,6 +57,7 @@ typedef struct {
 /* LoRa -> consola, y en el paso 4d tambien a la red para escribirla. */
 static QueueHandle_t qCmd = NULL;
 static QueueHandle_t qTlm = NULL;
+static QueueHandle_t qNorthFixResult = NULL;
 static SemaphoreHandle_t routeMux = NULL;
 
 /*
@@ -456,6 +457,17 @@ static void taskLora(void *arg) {
       curGrams   = c.grams;
       curSprayer = c.sprayer;
       linkSetNav(curNav, curGrams, curSprayer);
+
+      if (c.feed == FEED_FIX_NORTH) {
+        const bool sent = linkSendNorthFix();
+        if (xQueueSend(qNorthFixResult, &sent, 0) != pdTRUE) {
+          logf("[LORA] no se pudo informar el resultado de fijar_norte\n");
+        }
+        logf(sent ? "[FB->LoRa] fijar_norte enviado (3 copias)\n"
+                  : "[FB->LoRa] fallo al transmitir fijar_norte\n");
+        continue;
+      }
+
       linkSendCmd();
 
       if (c.feed == FEED_START) {
@@ -572,6 +584,16 @@ static void taskNet(void *arg) {
 
     firebasePoll();
 
+    bool northFixSent;
+    while (xQueueReceive(qNorthFixResult, &northFixSent, 0) == pdTRUE) {
+      firebaseNorthFixResult(northFixSent);
+      if (northFixSent) {
+        logf("[FB] fijar_norte transmitido; solicitando reset a false\n");
+      } else {
+        logf("[FB] fijar_norte no transmitido; se reintentara\n");
+      }
+    }
+
     if (firebaseReady() != lastFbReady) {
       lastFbReady = firebaseReady();
       logf(lastFbReady ? "[FB] stream abierto, escuchando comandos\n"
@@ -638,6 +660,18 @@ static void taskNet(void *arg) {
         } else {
           logf("[FB->LoRa] nav=%s racion=%u g aspersor=%u/10%s\n",
                navName(c->nav), c->grams, c->sprayer, feed ? "  + ALIMENTAR" : "");
+        }
+      }
+
+      if (firebaseTakeNorthFix()) {
+        NetCmd fixNorth = {
+          (uint8_t)c->nav, c->grams, c->sprayer, (uint8_t)FEED_FIX_NORTH
+        };
+        if (xQueueSend(qCmd, &fixNorth, 0) != pdTRUE) {
+          firebaseNorthFixResult(false);
+          logf("[FB] cola de comandos llena; fijar_norte se reintentara\n");
+        } else {
+          logf("[FB->LoRa] solicitud de fijar_norte encolada\n");
         }
       }
 
@@ -815,7 +849,9 @@ void setup() {
 
   qCmd = xQueueCreate(8, sizeof(NetCmd));
   qTlm = xQueueCreate(4, sizeof(TlmPacket));
-  if (qCmd == NULL || qTlm == NULL || serialMux == NULL || routeMux == NULL) {
+  qNorthFixResult = xQueueCreate(2, sizeof(bool));
+  if (qCmd == NULL || qTlm == NULL || qNorthFixResult == NULL ||
+      serialMux == NULL || routeMux == NULL) {
     Serial.println(F("ERROR: no hay memoria para colas o mutex"));
     while (true) { delay(1000); }
   }

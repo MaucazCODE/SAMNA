@@ -6,6 +6,7 @@
  * Los comandos viven en la raiz, salvo nav y rutas/ruta1.
  *
  *   /motores    bool   dispara un ciclo de alimentacion
+ *   /fijar_norte bool  fija el yaw actual como norte local
  *   /pwm        int    gramos de comida, 0-100  (nombre historico)
  *   /aspersor   int    nivel de velocidad del aspersor, 0-10
  *   /automatico bool   activa o desactiva la navegacion autonoma
@@ -92,6 +93,14 @@ bool firebaseTakeFeed();
  * aparte, el paro es invisible para Piscina.
  */
 bool firebaseTakeStop();
+
+/*
+ * Consume una solicitud de /fijar_norte. El valor se borra solo cuando
+ * firebaseNorthFixResult(true) confirma que la radio transmitio el paquete;
+ * no se espera una confirmacion de recepcion desde Piscina.
+ */
+bool firebaseTakeNorthFix();
+void firebaseNorthFixResult(bool transmitted);
 
 /* ------------------------------------------------------------------
  *  Telemetria hacia la base

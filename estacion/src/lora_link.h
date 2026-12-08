@@ -68,6 +68,9 @@ void linkSetNav(NavCmd nav, uint16_t grams, uint8_t sprayer);
  */
 bool linkSendCmd();
 
+/* Manda la orden idempotente para fijar el norte local. */
+bool linkSendNorthFix();
+
 /*
  * PARO: manda FEED_ABORT tres veces seguidas, sin ACK.
  *

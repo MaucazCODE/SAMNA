@@ -109,12 +109,12 @@
 #define PIN_ESC_STBD      4   /* estribor  */
 
 /* ------------------------------------------------------------------
- *  Magnetometro-Brujula digital HMC5883L — I2C, SDA/SCL.
+ *  Giroscopio MPU6050 — I2C, SDA/SCL.
  *  Se usa GPIO41/42 como bus I2C externo; GPIO17/18 quedan para el OLED.
  * ------------------------------------------------------------------ */
 
-#define PIN_HMC5883L_SDA  41
-#define PIN_HMC5883L_SCL  42
+#define PIN_MPU6050_SDA   41
+#define PIN_MPU6050_SCL   42
 
 /* ------------------------------------------------------------------
  *  GPS-Neo-6M — UART1, RX/TX.
