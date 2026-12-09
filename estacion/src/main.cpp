@@ -522,7 +522,7 @@ static void taskLora(void *arg) {
 
       logf("[RX tlm  seq=%-5u] %.2f C  pH %.2f  ruido %-9s  estado 0x%02X"
            "  RSSI %d dBm  SNR %.1f dB  perdidos %lu\n",
-           tlm.hdr.seq, tlm.temperature, tlm.ph, tlm.status,
+      tlm.hdr.seq, tlm.temperature, tlm.ph, sndTxt, tlm.status,
            s->rssi, s->snr, (unsigned long)s->lost);
       /* Se pasa a la red para el paso 4d. Si la cola esta llena se descarta:
        * mas vale perder una muestra que frenar la tarea de la radio. */

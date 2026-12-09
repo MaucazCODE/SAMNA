@@ -36,6 +36,12 @@
     },
     "files.watcherExclude": {
       "**/.pio/**": true
+    },
+    "files.exclude": {
+      "**/*.rpyc": true,
+      "**/*.rpa": true,
+      "**/*.rpymc": true,
+      "game/cache/": true
     }
   },
   "extensions": {
