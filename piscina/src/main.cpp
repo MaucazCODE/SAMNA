@@ -463,6 +463,8 @@ void setup() {
                    "fuera del bucle, a prioridad alta.\n"));
 
   lastTlmMs = millis();
+  //por ahora pongo ademas que mientras se enciende se fija uno
+  fijarNorteLocal();
 }
 
 /*
