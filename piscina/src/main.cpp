@@ -37,6 +37,14 @@ static NavCmd   curNav    = NAV_STOP;
 static uint16_t curGrams  = 0;   /* masa objetivo del proximo ciclo, en gramos */
 static uint8_t  curSprayer = 0;  /* nivel del aspersor, 0-10 — se usa en el paso 6 */
 static bool     navActive = false;
+static NavCmd   commandedNav = NAV_STOP;
+static bool     commandedNavArmed = false;
+static bool     routeActive = false;
+static bool     routeReached = false;
+static bool     routeTargetValid = false;
+static uint16_t routeId = 0;
+static float    routeTargetLatitud = 0.0f;
+static float    routeTargetLongitud = 0.0f;
 
 /* La dosificacion ya no se simula: la lleva actuators.{h,cpp} con motores
  * de verdad. Ver la secuencia del ciclo en actuators.h. */
@@ -49,7 +57,7 @@ static bool     navActive = false;
  *
  *  POR QUE ESTA Y NO MAS. Medido en placa antes de tocar nada: el bucle
  *  unico llegaba a 209 ms de peor iteracion, y ese bloqueo es integramente
- *  el paquete LoRa en el aire — 185 ms — mas el serial. No es el caso de
+ *  el paquete LoRa en el aire — 247 ms — mas el serial. No es el caso de
  *  Estacion, donde 624 ms contra un refresco de 500 era una rotura; aqui son
  *  209 contra un deadman de 2000. Pero significa que el deadman podia
  *  dispararse a los 2209 ms, y esa es la unica garantia de seguridad del
@@ -94,6 +102,22 @@ static volatile bool     deadmanFired = false;
  */
 static volatile uint32_t deadmanAgeMs  = 0;
 static volatile uint32_t deadmanWorst  = 0;
+
+static void queueNavOrder(NavCmd nav, bool armsDeadman, bool force = false) {
+  if (!force && commandedNav == nav && commandedNavArmed == armsDeadman) {
+    return;
+  }
+
+  NavOrder order = { (uint8_t)nav, armsDeadman };
+  if (xQueueSend(qNav, &order, 0) != pdTRUE) {
+    Serial.println(F("[NAV] cola llena; no se pudo aplicar la orden"));
+    return;
+  }
+
+  commandedNav = nav;
+  commandedNavArmed = armsDeadman;
+  navActive = nav != NAV_STOP;
+}
 
 static void taskSafety(void *arg) {
   (void)arg;
@@ -167,6 +191,7 @@ static const char *navName(uint8_t nav) {
 
 TinyGPSPlus gps;
 #define gpsSerial Serial2 // Serial2 para el GPS
+static constexpr uint32_t GPS_FIX_MAX_AGE_MS = 3000;
 
 typedef struct {
     float latitud; //x
@@ -367,6 +392,13 @@ bool actualizarCoordenadas(Coordenadas &coordenadas) {
   return true;
 }
 
+static bool gpsPositionFresh() {
+  return gps.location.isValid() &&
+         gps.location.age() <= GPS_FIX_MAX_AGE_MS &&
+         isfinite(coordenadasActuales.latitud) &&
+         isfinite(coordenadasActuales.longitud);
+}
+
 
 
 /* ------------------------------------------------------------------
@@ -507,22 +539,44 @@ static void handleCmd(const CmdPacket &cmd) {
   const LinkStats *s = linkStats();
 
   Serial.printf("[RX cmd  seq=%-5u] nav=%-11s racion=%3u g  asp=%2u/10  "
-                "RSSI %d dBm  SNR %.1f dB\n",
+                "auto=%u route=%u  RSSI %d dBm  SNR %.1f dB\n",
                 cmd.hdr.seq, navName(cmd.nav), cmd.grams, cmd.sprayer,
-                s->rssi, s->snr);
+                cmd.routeActive, cmd.routeId, s->rssi, s->snr);
 
-  curNav     = (NavCmd)cmd.nav;
+  curNav     = cmd.nav <= NAV_CCW ? (NavCmd)cmd.nav : NAV_STOP;
+  if (cmd.nav > NAV_CCW) {
+    Serial.println(F("[NAV] comando de navegacion invalido; se detiene"));
+  }
   curGrams   = cmd.grams;
   curSprayer = cmd.sprayer;
   actuatorsSetSprayerLevel(curSprayer);
 
-  /* A la tarea de seguridad por cola. Esta orden SI arma el deadman: viene
-   * del enlace. */
-  {
-    NavOrder o = { (uint8_t)curNav, true };
-    xQueueSend(qNav, &o, 0);
+  const bool wasRouteActive = routeActive;
+  const bool requestedRouteActive = cmd.routeActive == 1;
+  const bool targetChanged = routeId != cmd.routeId ||
+                             routeTargetLatitud != cmd.targetLatitud ||
+                             routeTargetLongitud != cmd.targetLongitud;
+  if (cmd.routeActive > 1) {
+    Serial.println(F("[NAV] bandera routeActive invalida; ruta detenida"));
   }
-  navActive = (curNav != NAV_STOP);
+  routeActive = requestedRouteActive;
+  routeId = cmd.routeId;
+  routeTargetLatitud = cmd.targetLatitud;
+  routeTargetLongitud = cmd.targetLongitud;
+  routeTargetValid = isfinite(routeTargetLatitud) &&
+                     isfinite(routeTargetLongitud) &&
+                     routeTargetLatitud >= -90.0f &&
+                     routeTargetLatitud <= 90.0f &&
+                     routeTargetLongitud >= -180.0f &&
+                     routeTargetLongitud <= 180.0f;
+  if (targetChanged || !routeActive) {
+    routeReached = false;
+  }
+
+  if (cmd.routeActive > 1) {
+    routeActive = true;
+    routeTargetValid = false;
+  }
 
   /*
    * PARO expreso. Va antes que cualquier otra cosa y no lleva ACK: es
@@ -530,6 +584,9 @@ static void handleCmd(const CmdPacket &cmd) {
    * confirmacion.
    */
   if (cmd.feed == FEED_ABORT) {
+    routeActive = false;
+    routeReached = false;
+    queueNavOrder(NAV_STOP, false, true);
     const float got = actuatorsAbort();
     if (got >= 0.0f) {
       Serial.printf("[PARO] ciclo abortado. Salieron ~%.0f g de los %u pedidos.\n"
@@ -537,6 +594,14 @@ static void handleCmd(const CmdPacket &cmd) {
                     got, curGrams);
     }
     return;
+  }
+
+  if (routeActive && (!wasRouteActive || targetChanged || cmd.routeActive > 1)) {
+    queueNavOrder(NAV_STOP, false, true);
+  } else if (!routeActive) {
+    const NavCmd requestedNav = (wasRouteActive && cmd.routeActive == 0)
+                                  ? NAV_STOP : curNav;
+    queueNavOrder(requestedNav, requestedNav != NAV_STOP, true);
   }
 
   if (cmd.feed == FEED_FIX_NORTH) {
@@ -597,6 +662,52 @@ static void handleCmd(const CmdPacket &cmd) {
       linkAckFeed(cmd.hdr.seq, ACK_REJECTED);
       break;
   }
+}
+
+static void updateRouteNavigation() {
+  if (!routeActive) {
+    return;
+  }
+
+  NavCmd desiredNav = NAV_STOP;
+  if (!routeReached && routeTargetValid &&
+      linkCmdAgeMs() <= NAV_DEADMAN_MS &&
+      gpsPositionFresh() &&
+      isfinite(or_actual)) {
+    const float lat1 = coordenadasActuales.latitud * (float)M_PI / 180.0f;
+    const float lon1 = coordenadasActuales.longitud * (float)M_PI / 180.0f;
+    const float lat2 = routeTargetLatitud * (float)M_PI / 180.0f;
+    const float lon2 = routeTargetLongitud * (float)M_PI / 180.0f;
+    const float dlat = lat2 - lat1;
+    const float dlon = lon2 - lon1;
+    float haversine = sinf(dlat / 2.0f) * sinf(dlat / 2.0f) +
+                      cosf(lat1) * cosf(lat2) *
+                      sinf(dlon / 2.0f) * sinf(dlon / 2.0f);
+    haversine = constrain(haversine, 0.0f, 1.0f);
+    const float distance = 6371000.0f *
+                           2.0f * atan2f(sqrtf(haversine),
+                                        sqrtf(1.0f - haversine));
+
+    if (distance < 5.0f) {
+      routeReached = true;
+      Serial.printf("[NAV] objetivo %u alcanzado a %.2f m\n", routeId, distance);
+    } else {
+      const float y = sinf(dlon) * cosf(lat2);
+      const float x = cosf(lat1) * sinf(lat2) -
+                      sinf(lat1) * cosf(lat2) * cosf(dlon);
+      const float bearing = atan2f(y, x) * 180.0f / (float)M_PI;
+      float relativeAngle = fmodf(bearing - or_actual + 360.0f, 360.0f);
+      if (relativeAngle < 5.0f || relativeAngle > 355.0f) {
+        desiredNav = NAV_FORWARD;
+      } else if (relativeAngle <= 180.0f) {
+        desiredNav = NAV_CW;
+      } else {
+        desiredNav = NAV_CCW;
+      }
+    }
+  }
+
+  queueNavOrder(desiredNav, desiredNav != NAV_STOP);
 }
 
 /* ------------------------------------------------------------------
@@ -1124,9 +1235,10 @@ static void sendTelemetry() {
   tlm.soundLevel = sensorSoundLevel();
 
   /* GPS y yaw del giroscopio. El yaw es relativo al arranque, no norte absoluto. */
-  tlm.latitud = coordenadasActuales.latitud;
-  tlm.longitud = coordenadasActuales.longitud;
+  tlm.latitud = gpsPositionFresh() ? coordenadasActuales.latitud : NAN;
+  tlm.longitud = gpsPositionFresh() ? coordenadasActuales.longitud : NAN;
   tlm.orientacion = or_actual;
+  tlm.routeId = routeId;
 
   tlm.status = 0;
   if (actuatorsBusy()) { tlm.status |= ST_DOSING; }
@@ -1135,6 +1247,7 @@ static void sendTelemetry() {
   if (!sensorPhOk())   { tlm.status |= ST_PH_FAULT; }
   if (!sensorSoundOk()) { tlm.status |= ST_SOUND_FAULT; }
   if (thrustersArmed()) { tlm.status |= ST_ESC_ARMED; }
+  if (routeActive && routeReached) { tlm.status |= ST_ROUTE_REACHED; }
 
   const bool ok = linkSendTlm(&tlm);
   const LinkStats *s = linkStats();
@@ -1260,6 +1373,7 @@ void loop() {
   if (linkTakeCmd(&cmd)) {
     handleCmd(cmd);
   }
+  updateRouteNavigation();
 
   /*
    * Barrido del aspersor: se imprime cada escalon.
@@ -1314,6 +1428,8 @@ void loop() {
     deadmanFired = false;
     navActive    = false;
     curNav       = NAV_STOP;
+    commandedNav = NAV_STOP;
+    commandedNavArmed = false;
     Serial.printf("[DEADMAN] disparo con el comando a %lu ms de edad.\n"
                   "          Nominal %d, sobrepaso %lu ms.\n",
                   (unsigned long)deadmanAgeMs, NAV_DEADMAN_MS,

@@ -45,6 +45,10 @@ static uint32_t   lastTxMs = 0;   /* fin de la ultima transmision, de cualquier 
 static NavCmd     curNav     = NAV_STOP;
 static uint16_t   curGrams   = 0;
 static uint8_t    curSprayer = 0;
+static bool       curRouteActive = false;
+static uint16_t   curRouteId = 0;
+static float      curTargetLatitud = 0.0f;
+static float      curTargetLongitud = 0.0f;
 
 /* Telemetria: buzon de un solo hueco. */
 static TlmPacket  tlmBox;
@@ -155,6 +159,10 @@ static bool sendCmd(uint8_t feedCode, int32_t seq) {
   cmd.grams   = curGrams;
   cmd.feed    = feedCode;
   cmd.sprayer = curSprayer;
+  cmd.routeActive = curRouteActive ? 1 : 0;
+  cmd.routeId = curRouteId;
+  cmd.targetLatitud = curTargetLatitud;
+  cmd.targetLongitud = curTargetLongitud;
   return txPacket(&cmd, sizeof(cmd));
 }
 
@@ -165,7 +173,7 @@ static bool sendCmd(uint8_t feedCode, int32_t seq) {
  * repeticion sustituye a la confirmacion, y sale mas barato que montar una
  * transaccion con reintentos para un mensaje que no puede hacer daño de mas.
  *
- * Tres envios son ~435 ms de aire. Es mucho para el canal, y esta bien
+ * Tres envios son ~618 ms de aire. Es mucho para el canal, y esta bien
  * gastado: el refresco de navegacion son 500 ms y el deadman 2000, asi que
  * ni siquiera roza el margen de seguridad.
  */
@@ -183,6 +191,18 @@ void linkSetNav(NavCmd nav, uint16_t grams, uint8_t sprayer) {
   curNav     = nav;
   curGrams   = (grams > GRAMS_MAX) ? GRAMS_MAX : grams;
   curSprayer = (sprayer > SPRAYER_LEVEL_MAX) ? SPRAYER_LEVEL_MAX : sprayer;
+}
+
+bool linkSetRoute(bool active, uint16_t routeId, float latitud, float longitud) {
+  const bool changed = curRouteActive != active ||
+                       curRouteId != routeId ||
+                       curTargetLatitud != latitud ||
+                       curTargetLongitud != longitud;
+  curRouteActive = active;
+  curRouteId = routeId;
+  curTargetLatitud = latitud;
+  curTargetLongitud = longitud;
+  return changed;
 }
 
 bool linkSendCmd() {

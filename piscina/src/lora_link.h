@@ -68,7 +68,7 @@ bool linkTakeCmd(CmdPacket *out);
  * Transmite telemetria. Rellena la cabecera del paquete (por eso no es
  * const): el numero de secuencia lo lleva el enlace, no quien llama.
  *
- * Bloquea el tiempo de aire del paquete, ~185 ms a SF9. No es evitable ni
+ * Bloquea el tiempo de aire del paquete, ~247 ms a SF9. No es evitable ni
  * perjudicial: la radio es half-duplex y tampoco podria recibir mientras
  * transmite.
  */

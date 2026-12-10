@@ -40,8 +40,7 @@ static void IRAM_ATTR onDio1() {
  *  Estado
  * ================================================================== */
 
-/* El paquete mas grande del protocolo es TlmPacket (18 B). 32 da margen
- * para descartar con cabeza cualquier basura mas larga sin desbordar. */
+/* TlmPacket mide 32 B; CmdPacket mide 22 B. */
 #define LINK_RX_BUF   32
 
 static char       lastError[64] = "";

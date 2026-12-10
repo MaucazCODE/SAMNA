@@ -71,7 +71,7 @@
  * ================================================================== */
 
 #define PROTO_MAGIC      0xA5C3
-#define PROTO_VERSION    1
+#define PROTO_VERSION    2
 
 /* Tipos de mensaje. El sentido es fijo: cada tipo viaja en una direccion. */
 enum MsgType : uint8_t {
@@ -153,12 +153,16 @@ typedef struct __attribute__((packed)) {
    * Estacion recortaba 2500 a 100. Pedias 2.5 kg, salian ~100 g, y el
    * sistema respondia ACK_OK. Un deficit de 25 veces, silencioso.
    *
-   * El paquete crece de 10 a 11 B por esto. A SF9 son ~5 ms mas de aire:
-   * nada frente a poder expresar lo que el sistema hace de verdad.
+   * Junto al objetivo de ruta, CmdPacket mide 22 B. El extra de aire permite
+   * que Piscina calcule el rumbo localmente sin perder los controles actuales.
    */
   uint16_t  grams;
   uint8_t   feed;     /* FeedCmd */
   uint8_t   sprayer;  /* velocidad del aspersor, nivel 0-10 */
+  uint8_t   routeActive;       /* navegacion automatica habilitada */
+  uint16_t  routeId;           /* identifica un objetivo y sus reintentos */
+  float     targetLatitud;     /* destino actual, grados decimales */
+  float     targetLongitud;
 } CmdPacket;
 
 /*
@@ -186,8 +190,7 @@ typedef struct __attribute__((packed)) {
  * motor zumbando y quieto. Hay que medir el duty minimo de arranque con
  * carga y anclar ahi el nivel 1.
  *
- * Este campo ocupa el byte que antes era relleno de alineacion, asi que el
- * paquete sigue midiendo 10 B y el tiempo de aire no cambia.
+ * El paquete de comando incluye ademas el objetivo de ruta y mide 22 B.
  *
  * `feed` es un disparo, no un estado: Piscina ejecuta un ciclo por cada
  * transicion a 1 y lo ignora mientras ya haya un ciclo en curso.
@@ -205,6 +208,7 @@ typedef struct __attribute__((packed)) {
 #define ST_TEMP_FAULT  (1u << 3)  /* DS18B20 no responde */
 #define ST_PH_FAULT    (1u << 4)  /* lectura de pH fuera de rango fisico */
 #define ST_SOUND_FAULT (1u << 5)  /* el MAX4466 no parece estar conectado */
+#define ST_ROUTE_REACHED (1u << 6) /* se alcanzo el objetivo automatico */
 
 typedef struct __attribute__((packed)) {
   MsgHeader hdr;
@@ -232,6 +236,7 @@ typedef struct __attribute__((packed)) {
   uint16_t  soundLevel;   /* MAX4466, indice 0-100 */
   uint8_t   status;       /* bitfield ST_* */
   uint8_t   _pad;         /* alineacion; debe ir en 0 */
+  uint16_t  routeId;      /* objetivo automatico asociado a status */
 } TlmPacket;
 
 /*
@@ -296,8 +301,8 @@ typedef struct __attribute__((packed)) {
  * ================================================================== */
 
 static_assert(sizeof(MsgHeader) == 6,  "MsgHeader debe medir 6 bytes");
-static_assert(sizeof(CmdPacket) == 11, "CmdPacket debe medir 11 bytes");
-static_assert(sizeof(TlmPacket) == 30, "TlmPacket debe medir 30 bytes");
+static_assert(sizeof(CmdPacket) == 22, "CmdPacket debe medir 22 bytes");
+static_assert(sizeof(TlmPacket) == 32, "TlmPacket debe medir 32 bytes");
 static_assert(sizeof(AckPacket) == 10, "AckPacket debe medir 10 bytes");
 
 /*
@@ -321,8 +326,8 @@ static_assert(sizeof(AckPacket) == 10, "AckPacket debe medir 10 bytes");
  * activa. Cuatro refrescos por ventana de deadman: toleramos tres perdidas
  * seguidas antes de que los propulsores se detengan solos.
  *
- * A SF9/BW125/CR4-5 un CmdPacket de 10 B ocupa el aire ~145 ms, asi que
- * este periodo deja el enlace ocupado cerca del 30 % durante la navegacion.
+ * A SF9/BW125/CR4-5 un CmdPacket de 22 B ocupa el aire ~206 ms, asi que
+ * este periodo deja el enlace ocupado cerca del 41 % durante la navegacion.
  * No bajarlo sin recalcular: el enlace es half-duplex y Piscina no puede
  * recibir mientras transmite telemetria.
  */
@@ -331,20 +336,20 @@ static_assert(sizeof(AckPacket) == 10, "AckPacket debe medir 10 bytes");
 /*
  * Cadencia de telemetria de Piscina.
  *
- * Un TlmPacket de 18 B ocupa el aire ~185 ms, asi que a 2 s la telemetria
- * usa el ~9 % del canal; con la navegacion activa el total ronda el 38 %.
+ * Un TlmPacket de 32 B ocupa el aire ~247 ms, asi que a 2 s la telemetria
+ * usa el ~12 % del canal; con la navegacion activa el total ronda el 53 %.
  *
  * Nadie coordina las dos radios, de modo que a veces Piscina transmite justo
  * cuando Estacion manda un comando y ese comando se pierde (~16 % de ellos
  * durante la navegacion). No es un problema de seguridad: la rafaga dura
- * 185 ms y los comandos van cada 500 ms, asi que una colision puede tumbar
+ * 247 ms y los comandos van cada 500 ms, asi que una colision puede tumbar
  * como mucho UN comando, y el deadman necesita cuatro perdidas seguidas.
  */
 #define TLM_PERIOD_MS    2000
 
 /*
  * Ventana de espera del ACK de alimentacion.
- * Ida 145 ms + vuelta 145 ms + turnaround de la radio y margen.
+ * Ida 206 ms + vuelta 206 ms + turnaround de la radio y margen.
  */
 #define FEED_ACK_TIMEOUT_MS   800
 

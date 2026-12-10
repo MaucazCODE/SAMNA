@@ -59,12 +59,15 @@ void linkPoll();
  */
 void linkSetNav(NavCmd nav, uint16_t grams, uint8_t sprayer);
 
+/* Actualiza el objetivo autonomo que acompana cada comando LoRa. */
+bool linkSetRoute(bool active, uint16_t routeId, float latitud, float longitud);
+
 /*
  * Manda el comando vigente con feed=0. Dispara y olvida: la navegacion no
  * lleva ACK porque se refresca cuatro veces por ventana de deadman y una
  * perdida se corrige sola en el siguiente envio.
  *
- * Bloquea el tiempo de aire, ~145 ms a SF9.
+ * Bloquea el tiempo de aire, ~206 ms a SF9.
  */
 bool linkSendCmd();
 
@@ -79,7 +82,7 @@ bool linkSendNorthFix();
  * Montar una transaccion con reintentos para un mensaje que no puede hacer
  * daño de mas seria complicarlo sin ganar nada.
  *
- * Bloquea ~435 ms de aire. Bien gastados: el refresco de navegacion son
+ * Bloquea ~618 ms de aire. Bien gastados: el refresco de navegacion son
  * 500 ms y el deadman 2000, asi que ni roza el margen de seguridad.
  */
 bool linkSendAbort();

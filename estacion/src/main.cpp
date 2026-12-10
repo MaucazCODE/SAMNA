@@ -113,74 +113,16 @@ static uint32_t lastRadioMsgMs = 0;
 } Coordenadas;
 
 /* ==================================================================
- *  Funcion para planear ruta
- * ================================================================== */
-
-float distanciaRECTA = 12.0; //un inicial mayor al margen de seguridad por si acaso acaba saltando algo
-float anguloRELATIVO = 0.0;
-
-static void planRUTA(Coordenadas trayecto_pasos ,Coordenadas coord_actual, float orienta_actual) {
-  // se convierte de grados a radianes
-  float lat1 = coord_actual.latitud;
-  float lon1 = coord_actual.longitud;
-  float lat2 = trayecto_pasos.latitud;
-  float lon2 = trayecto_pasos.longitud;
-  lat1 = lat1 * M_PI / 180.0;
-  lon1 = lon1 * M_PI / 180.0;
-  lat2 = lat2 * M_PI / 180.0;
-  lon2 = lon2 * M_PI / 180.0;
-  // Fomula "Haversine"
-  float dlat = lat2 - lat1;
-  float dlon = lon2 - lon1;
-  float a = sin(dlat/2) * sin(dlat/2) + cos(lat1) * cos(lat2) * sin(dlon/2) * sin(dlon/2);
-  float c = 2 * atan2(sqrt(a), sqrt(1-a));
-  //RADIO DE LA TIERRA EN METROS:
-  float r = 6371000;
-  float distance = c * r;
-  /*
-  Serial.println("Se tiene una distancia de: ");
-  Serial.println(distance);
-  */
-  //Calcular el rumbo al que apunta el siguiente punto de la trayectoria
-  float y = sin(dlon) * cos(lat2);
-  float x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(dlon);
-  float initial_bearing = atan2(y, x);
-  /*
-  Serial.println("Se esta mirando a: ");
-  Serial.println(orienta_actual);
-  */
-  // obtener angulo relativo conociendo el "bearing" al que debe ir y su orientacion actual
-  initial_bearing = initial_bearing * 180.0 / M_PI;
-  float bearing = fmod((initial_bearing + 360.0), 360.0);
-  /*
-  Serial.println("Se debe mirar hacia: ");
-  Serial.println(bearing);
-  */
-  float relative_angle = fmod((bearing - orienta_actual + 360.0), 360.0);
-  /*
-  Serial.println("Se tiene un angulo relativo de: ");
-  Serial.println(relative_angle);
-  */
-  distanciaRECTA = distance;
-  anguloRELATIVO = relative_angle;
-}
-
-
-
-/* ==================================================================
  *  Control de navegacion autonoma
  * ================================================================== */
 
 static bool nave_automatico = false;
+static bool automaticStopLatched = false;
 static int punteroLISTA = 0;
 static int total_coordenadas = 0;
+static uint16_t routeId = 0;
 static Coordenadas coordenadas_trayecto[FB_ROUTE_MAX_COORDINATES] = {};
-static bool coord_actual_valida = false;
-static NavCmd ultimaNavAutomatica = NAV_STOP;
-
-//valores iniciales, queremos que se actualize con el mensaje de LoRa cuando llegue desde piscina
-Coordenadas coord_actual = {0.0f, 0.0f};
-float orientacion_actual = 0.0f;
+static bool routeCommandActive = false;
 
 
 //la lista del trayecto empieza vacia, desde la app se llama a una función de llenado la cual
@@ -214,6 +156,7 @@ static bool      lastFbReady   = false;
 static NavCmd  fbLastNav     = NAV_STOP;
 static uint16_t fbLastGrams  = 0;
 static uint8_t fbLastSprayer = 0;
+static bool fbLastAutomatic = false;
 static bool    fbEverApplied = false;
 
 static const char *navName(NavCmd nav) {
@@ -402,6 +345,27 @@ static bool radioRetry() {
   return radioReady;
 }
 
+static bool syncRouteCommand() {
+  bool active = false;
+  uint16_t currentRouteId = 0;
+  float latitud = 0.0f;
+  float longitud = 0.0f;
+
+  if (xSemaphoreTake(routeMux, portMAX_DELAY) == pdTRUE) {
+    active = nave_automatico && total_coordenadas > 0 &&
+             punteroLISTA >= 0 && punteroLISTA < total_coordenadas;
+    currentRouteId = routeId;
+    if (active) {
+      latitud = coordenadas_trayecto[punteroLISTA].latitud;
+      longitud = coordenadas_trayecto[punteroLISTA].longitud;
+    }
+    xSemaphoreGive(routeMux);
+  }
+
+  routeCommandActive = active;
+  return linkSetRoute(active, currentRouteId, latitud, longitud);
+}
+
 static void reportFeed() {
   const FeedState st = linkFeedState();
   if (st == FEED_IDLE || st == FEED_PENDING) {
@@ -439,6 +403,10 @@ static void taskLora(void *arg) {
 
     linkPoll();
 
+    if (syncRouteCommand()) {
+      linkSendCmd();
+    }
+
     /* Comandos que llegan de la red o de la consola. */
     NetCmd c;
     while (xQueueReceive(qCmd, &c, 0) == pdTRUE) {
@@ -448,6 +416,9 @@ static void taskLora(void *arg) {
        * con la maquina delante.
        */
       if (c.feed == FEED_ABORT) {
+        curNav = NAV_STOP;
+        linkSetNav(curNav, curGrams, curSprayer);
+        syncRouteCommand();
         linkSendAbort();
         logf("[PARO] abortar enviado (3 veces, sin ACK)\n");
         continue;
@@ -485,29 +456,30 @@ static void taskLora(void *arg) {
 
     TlmPacket tlm;
     if (linkTakeTlm(&tlm)) {
-      //se logro comunicar, entonces
-      const bool posicionValida = isfinite(tlm.latitud) &&
-                                  isfinite(tlm.longitud) &&
-                                  isfinite(tlm.orientacion);
-      bool detenerPorPerdidaDeGPS = false;
+      bool routeAdvanced = false;
+      int nextRouteIndex = 0;
+      int routeCount = 0;
       if (xSemaphoreTake(routeMux, portMAX_DELAY) == pdTRUE) {
-        detenerPorPerdidaDeGPS = coord_actual_valida && !posicionValida &&
-                                  nave_automatico && total_coordenadas > 0;
-        coord_actual_valida = posicionValida;
-        if (posicionValida) {
-          coord_actual.latitud = tlm.latitud;
-          coord_actual.longitud = tlm.longitud;
-          orientacion_actual = tlm.orientacion;
-        } else if (detenerPorPerdidaDeGPS) {
-          curNav = NAV_STOP;
-          ultimaNavAutomatica = NAV_STOP;
+        if ((tlm.status & ST_ROUTE_REACHED) != 0 &&
+            nave_automatico && total_coordenadas > 0 &&
+            tlm.routeId == routeId) {
+          punteroLISTA++;
+          if (punteroLISTA >= total_coordenadas) {
+            punteroLISTA = 0;
+          }
+          routeId++;
+          routeAdvanced = true;
+          nextRouteIndex = punteroLISTA;
+          routeCount = total_coordenadas;
         }
         xSemaphoreGive(routeMux);
       }
-      if (detenerPorPerdidaDeGPS) {
-        linkSetNav(curNav, curGrams, curSprayer);
+      if (routeAdvanced) {
+        syncRouteCommand();
         linkSendCmd();
-        logf("[NAV] GPS invalido; navegacion automatica detenida\n");
+        logf("[NAV] objetivo %u alcanzado; siguiente objetivo %u/%u\n",
+             tlm.routeId, (unsigned)(nextRouteIndex + 1),
+             (unsigned)routeCount);
       }
 
       const LinkStats *s = linkStats();
@@ -531,7 +503,8 @@ static void taskLora(void *arg) {
 
     /* Refresco de navegacion, contado desde la ultima transmision de
      * cualquier tipo para no salir encima de un ACK que esperamos. */
-    if (curNav != NAV_STOP && (millis() - linkLastTxMs()) >= NAV_REFRESH_MS) {
+    if ((curNav != NAV_STOP || routeCommandActive) &&
+        (millis() - linkLastTxMs()) >= NAV_REFRESH_MS) {
       linkSendCmd();
     }
 
@@ -605,6 +578,15 @@ static void taskNet(void *arg) {
      * esperar a que cambien nav ni gramos.
      */
     if (firebaseTakeStop()) {
+      if (xSemaphoreTake(routeMux, portMAX_DELAY) == pdTRUE) {
+        automaticStopLatched = true;
+        if (nave_automatico) {
+          routeId++;
+        }
+        nave_automatico = false;
+        punteroLISTA = 0;
+        xSemaphoreGive(routeMux);
+      }
       NetCmd stop = { (uint8_t)NAV_STOP, 0, 0, (uint8_t)FEED_ABORT };
       if (xQueueSend(qCmd, &stop, 0) != pdTRUE) {
         logf("[PARO] cola llena; el paro NO salio\n");
@@ -620,9 +602,15 @@ static void taskNet(void *arg) {
       const bool routeChanged =
           firebaseTakeRoute(route, FB_ROUTE_MAX_COORDINATES, &routeCount);
       bool wasAutomatic = false;
+      bool automaticChanged = false;
 
       if (xSemaphoreTake(routeMux, portMAX_DELAY) == pdTRUE) {
         wasAutomatic = nave_automatico;
+        if (!c->automatico) {
+          automaticStopLatched = false;
+        }
+        const bool effectiveAutomatic = c->automatico && !automaticStopLatched;
+        automaticChanged = nave_automatico != effectiveAutomatic;
         if (routeChanged) {
           for (size_t i = 0; i < routeCount; i++) {
             coordenadas_trayecto[i].latitud = route[i].latitud;
@@ -631,7 +619,10 @@ static void taskNet(void *arg) {
           total_coordenadas = (int)routeCount;
           punteroLISTA = 0;
         }
-        nave_automatico = c->automatico;
+        if (routeChanged || automaticChanged) {
+          routeId++;
+        }
+        nave_automatico = effectiveAutomatic;
         if (!nave_automatico) {
           punteroLISTA = 0;
         }
@@ -645,13 +636,15 @@ static void taskNet(void *arg) {
       const bool changed = !fbEverApplied ||
                            c->nav     != fbLastNav ||
                            c->grams   != fbLastGrams ||
-                           c->sprayer != fbLastSprayer;
+                           c->sprayer != fbLastSprayer ||
+                           c->automatico != fbLastAutomatic;
       const bool feed = firebaseTakeFeed();
 
       if (changed || feed) {
         fbLastNav     = c->nav;
         fbLastGrams   = c->grams;
         fbLastSprayer = c->sprayer;
+        fbLastAutomatic = c->automatico;
         fbEverApplied = true;
 
         NetCmd out = { (uint8_t)c->nav, c->grams, c->sprayer, feed ? (uint8_t)FEED_START : (uint8_t)FEED_NONE };
@@ -720,17 +713,7 @@ static void pushCmd(bool feed) {
        navName(curNav), curGrams, curSprayer, feed ? "  + ALIMENTAR" : "");
 }
 
-static void setAutomaticNav(NavCmd nav) {
-  if (ultimaNavAutomatica == nav) {
-    return;
-  }
-  ultimaNavAutomatica = nav;
-  curNav = nav;
-  pushCmd(false);
-}
-
 static void handleKey(char c) {
-  ultimaNavAutomatica = NAV_STOP;
   switch (c) {
     case 'w': case 'W': curNav = NAV_FORWARD; pushCmd(false); break;
     case 's': case 'S': curNav = NAV_REVERSE; pushCmd(false); break;
@@ -787,40 +770,6 @@ static void handleKey(char c) {
 
     default: break;
   }
-}
-
-/* ==================================================================
- *  algoritmo de navegacion
- * ================================================================== */
-
- void siguiendoRUTA() {
-
-  if (punteroLISTA >= total_coordenadas) {
-    punteroLISTA = 0; //REINICIANDO EL TRAYECTO CUANDO SE COMPLETA
-    return;
-  }
-
-  if (distanciaRECTA < 10) {
-    punteroLISTA = punteroLISTA+1; //yendo al siguiente punto
-  }
-  else {
-    if (anguloRELATIVO < 5.0 || anguloRELATIVO > 355.0){
-      //avanzar
-      setAutomaticNav(NAV_FORWARD);
-    }
-    else
-    {
-      if (anguloRELATIVO > 0.0 && anguloRELATIVO <= 180.0){
-        //girar_horario
-        setAutomaticNav(NAV_CW);
-      }
-      else if (anguloRELATIVO > 180.0) {
-        //girar_antihorario
-        setAutomaticNav(NAV_CCW);
-        }
-    }
-  };
-
 }
 
 /* ==================================================================
@@ -884,19 +833,6 @@ void loop() {
     handleKey((char)Serial.read());
   }
 
-  if (xSemaphoreTake(routeMux, portMAX_DELAY) == pdTRUE) {
-    if (!nave_automatico || total_coordenadas == 0) {
-      ultimaNavAutomatica = NAV_STOP;
-    } else if (coord_actual_valida) {
-      if (punteroLISTA >= total_coordenadas) {
-        punteroLISTA = 0;
-      } else {
-        planRUTA(coordenadas_trayecto[punteroLISTA], coord_actual, orientacion_actual);
-        siguiendoRUTA();
-      }
-    }
-    xSemaphoreGive(routeMux);
-  }
   vTaskDelay(pdMS_TO_TICKS(20));
   /*
   //para preubas de conexión del esp32 con la app
