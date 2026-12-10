@@ -1209,6 +1209,11 @@ static void pollConsole() {
  *  Telemetria
  * ------------------------------------------------------------------ */
 
+static void simulateGpsReading(TlmPacket *tlm) {
+  tlm->latitud = -61.374876f;
+  tlm->longitud = -82.194237f;
+}
+
 static void sendTelemetry() {
   TlmPacket tlm;
   memset(&tlm, 0, sizeof(tlm));
@@ -1237,6 +1242,7 @@ static void sendTelemetry() {
   /* GPS y yaw del giroscopio. El yaw es relativo al arranque, no norte absoluto. */
   tlm.latitud = gpsPositionFresh() ? coordenadasActuales.latitud : NAN;
   tlm.longitud = gpsPositionFresh() ? coordenadasActuales.longitud : NAN;
+  //simulateGpsReading(&tlm);  // Comentar esta llamada para usar el GPS real.
   tlm.orientacion = or_actual;
   tlm.routeId = routeId;
 
